@@ -113,6 +113,17 @@ def evaluate_frame(img, history):
                 check_stability(history)]
     return results, board
 
+# Continuous check: call update() on every new frame while the program runs.
+# It never changes the board or exits, it only reports which requirements are failing.
+class CalibrationMonitor:
+    def __init__(self):
+        self.history = deque(maxlen=STABLE_FRAMES)
+
+    def update(self, img):
+        """Returns a list of messages, one for each calibration requirement that is not met."""
+        results, _ = evaluate_frame(img, self.history)
+        return [msg for ok, msg in results if not ok]
+
 # Script to check if camera is calibrated correctly
 # Corner markers are meant to be aligned with the corners of the projection
 # (19) Updated so that calibration can be called easily elsewhere
