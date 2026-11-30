@@ -205,21 +205,43 @@ def draw_grid_overlay(frame, board: Board, scenario: Scenario):
         cv2.line(frame, tuple(pts[0]), tuple(pts[1]), (255, 255, 0), 1)
 
 C_WARN_BG = (170, 30, 30)
+C_NOTICE_BG = (30, 130, 50)
 _warn_font = None
 
-def draw_calibration_warning(screen, warnings):
-    """Small red banner at the top of the window showing which calibration check is failing."""
+def draw_calibration_warning(screen, warnings, notice=None):
+    """Small banner at the top of the window: red for failing calibration checks, green for a short confirmation."""
     global _warn_font
-    if not warnings:
+    if not warnings and not notice:
         return
     if _warn_font is None:
         _warn_font = pygame.font.SysFont("monospace", 16)
-    text = warnings[0] + (f"  (+{len(warnings) - 1} more)" if len(warnings) > 1 else "")
-    surf = _warn_font.render(f"! {text}", True, (255, 255, 255))
-    pygame.draw.rect(screen, C_WARN_BG, pygame.Rect(0, 0, screen.get_width(), surf.get_height() + 6))
+    if warnings:
+        text = "! " + warnings[0] + (f"  (+{len(warnings) - 1} more)" if len(warnings) > 1 else "")
+        bg = C_WARN_BG
+    else:
+        text, bg = notice, C_NOTICE_BG
+    surf = _warn_font.render(text, True, (255, 255, 255))
+    pygame.draw.rect(screen, bg, pygame.Rect(0, 0, screen.get_width(), surf.get_height() + 6))
     screen.blit(surf, (8, 3))
 
-def render(screen, font, big_font, state: GameState, pending_ff, pending_tp, warnings=None):
+
+def try_adjust_board(monitor, board):
+    """Rebuild the board from the live L pieces, but only if every calibration check is passing."""
+    if monitor.corners is None:
+        reason = monitor.failures[0] if monitor.failures else "no calibration data yet"
+        return board, f"Can't adjust: {reason}"
+    return Board(monitor.corners), "Board adjusted to current corner pieces"
+
+
+SYNC_MSG = "Board changed: put tokens on their cells"
+
+def tokens_match_state(state, pending_ff, pending_tp, scenario):
+    """True when the live camera readings put both tokens on the cells the game already has them in."""
+    ff = board_to_grid(pending_ff, scenario) if pending_ff else None
+    tp = board_to_grid(pending_tp, scenario) if pending_tp else None
+    return ff == state.firefighter.pos and tp == state.trapped.pos
+
+def render(screen, font, big_font, state: GameState, pending_ff, pending_tp, warnings=None, notice=None):
     scenario = state.scenario
     screen.fill(C_BG)
 
@@ -304,15 +326,15 @@ def render(screen, font, big_font, state: GameState, pending_ff, pending_tp, war
         label = "Successful Rescue!" if state.phase == Phase.WIN else "Rescue Failed."
         text  = big_font.render(label, True, (255, 255, 255))
         screen.blit(text, text.get_rect(center=(scenario.cols * CELL_SIZE // 2, scenario.rows * CELL_SIZE // 2)))
-    draw_calibration_warnings(screen, warnings)
+    draw_calibration_warning(screen, warnings, notice)
     pygame.display.flip()
 
 
-def render_setup(screen, font, scenario: Scenario, warnings=None):
+def render_setup(screen, font, scenario: Scenario, warnings=None, notice=None):
     screen.fill(C_BG)
     for i, line in enumerate(scenario.setup_instructions(scenario)):
         screen.blit(font.render(line, True, C_TEXT), (40, 80 + i * 40))
-    draw_calibration_warnings(screen, warnings)
+    draw_calibration_warning(screen, warnings, notice)
     pygame.display.flip()
 
 def main():
@@ -338,8 +360,20 @@ def main():
             raise SystemExit("Calibration failed.")
         board = Board(corners)
         monitor = CalibrationMonitor()
-        warning = []
-        print("Board locked. SPACE to start, N to commit a step, R to recalibrate, Q to quit.")
+        warnings = []
+        notice, notice_until = None, 0
+        needs_sync = False
+
+        def adjust():
+            nonlocal board, notice, notice_until, needs_sync
+            new_board, notice = try_adjust_board(monitor, board)
+            if new_board is not board:
+                board, needs_sync = new_board, True
+            notice_until = pygame.time.get_ticks() + 3000
+            print(notice)
+
+
+        print("Board locked. SPACE to start, N to commit a step, C to re-adjust the board, R to fully recalibrate, Q to quit.")
         try:
             running = True
             while running:
@@ -351,6 +385,9 @@ def main():
                     new_corners = calibrate(cam)
                     if new_corners is not None:
                         board = Board(new_corners)
+                        needs_sync = True
+                    if key == ord("c"):
+                        adjust()
 
                 f = cam.read()
                 if f is not None and f.index != last_index:
@@ -358,9 +395,11 @@ def main():
                     frame = f.image.copy()
                     warnings = monitor.update(f.image)
                     pending_ff, pending_tp = detect_both(frame, board, scenario)
+                    if needs_sync and tokens_match_state(state, pending_ff, pending_tp, scenario):
+                        needs_sync = False
                     cv2.polylines(frame, [board.corners_px.astype(np.int32)], True, (0, 255, 0), 2)
                     draw_grid_overlay(frame, board, scenario)
-                    for i, msg in enumerate(warnings):
+                    for i, msg in enumerate(([SYNC_MSG] if needs_sync else []) + warnings):
                         cv2.putText(frame, msg, (10, 25 + 22 * i),
                                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 1, cv2.LINE_AA)
                     cv2.imshow("camera", frame)
@@ -371,22 +410,27 @@ def main():
                         running = False
                         break
                     elif event.type == pygame.KEYDOWN:
-                        if event.key == pygame.K_SPACE and state.phase == Phase.SETUP:
+                        if event.key == pygame.K_c:
+                            adjust()
+                        elif event.key == pygame.K_SPACE and state.phase == Phase.SETUP:
                             state.phase = Phase.ACTIVE
                             print("Game started.")
-                        elif event.key == pygame.K_n and state.phase == Phase.ACTIVE:
+                        elif event.key == pygame.K_n and state.phase == Phase.ACTIVE and needs_sync:
+                            print(SYNC_MSG)
                             ff_grid = board_to_grid(pending_ff, scenario) if pending_ff else None
                             tp_grid = board_to_grid(pending_tp, scenario) if pending_tp else None
                             for e in state.commit_step(ff_grid, tp_grid):
                                 print(e)
                         elif event.key == pygame.K_r and state.phase in (Phase.WIN, Phase.LOSS):
                             state = new_game(scenario)
+                live_notice = notice if pygame.time.get_ticks() < notice_until else None
+                shown = ([SYNC_MSG] if needs_sync else []) + warnings
                 if state.phase == Phase.SETUP:
-                    render_setup(screen, font, scenario, warnings)
+                    render_setup(screen, font, scenario, shown, live_notice)
                 else:
                     ff_grid_pending = board_to_grid(pending_ff, scenario) if pending_ff else None
                     tp_grid_pending = board_to_grid(pending_tp, scenario) if pending_tp else None
-                    render(screen, font, big_font, state, ff_grid_pending, tp_grid_pending, warnings)
+                    render(screen, font, big_font, state, ff_grid_pending, tp_grid_pending, shown, live_notice)
                 clock.tick(30)
         except KeyboardInterrupt:
             print("Program recieved SIGINT")
