@@ -124,6 +124,7 @@ def calibrate(cam):
     last_new_frame = time.time()
     window_name = "SkEye Calibration View"
     start_time = time.time()
+    using_wayland = os.environ["XDG_SESSION_TYPE"] == "wayland"
 
     # Calibration should only run for a minute
     while time.time() - start_time < 60:
@@ -164,7 +165,7 @@ def calibrate(cam):
         if cv2.waitKey(1) & 0xFF == ord("q"):
             break
         # Closing the window with the X also exits
-        if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
+        if not using_wayland and cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
             break
 
     cv2.destroyWindow(window_name)
