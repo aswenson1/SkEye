@@ -348,8 +348,9 @@ def main():
     pending_tp = None
 
     with Camera(int(os.environ["CAMERA_DEVICE_NO"])) as cam:
+        using_wayland = os.environ["XDG_SESSION_TYPE"] == "wayland"
+
         corners = calibrate(cam)
-        cv_window_created = False
         if corners is None:
             raise SystemExit("Calibration failed.")
         board = Board(corners)
@@ -368,14 +369,9 @@ def main():
                     break
 
                 f = cam.read()
-                if cv_window_created:
-                    try:
-                        if cv2.getWindowProperty("camera", cv2.WND_PROP_VISIBLE) < 1:
-                            running = False
-                            break
-                    except cv2.error:
-                        running = False
-                        break
+                if not using_wayland and cv2.getWindowProperty("camera", cv2.WND_PROP_VISIBLE) < 1:
+                    running = False
+                    break
 
                 if f is not None and f.index != last_index:
                     last_index = f.index
@@ -392,7 +388,6 @@ def main():
                         cv2.putText(frame, msg, (10, 25 + 22 * i),
                                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 1, cv2.LINE_AA)
                     cv2.imshow("camera", frame)
-                    cv_window_created = True
 
                 # Pygame events
                 for event in pygame.event.get():
