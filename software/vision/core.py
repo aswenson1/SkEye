@@ -225,14 +225,6 @@ def draw_calibration_warning(screen, warnings, notice=None):
     screen.blit(surf, (8, 3))
 
 
-def try_adjust_board(monitor, board):
-    """Rebuild the board from the live L pieces, but only if every calibration check is passing."""
-    if monitor.corners is None:
-        reason = monitor.failures[0] if monitor.failures else "no calibration data yet"
-        return board, f"Can't adjust: {reason}"
-    return Board(monitor.corners), "Board adjusted to current corner pieces"
-
-
 SYNC_MSG = "Board changed: put tokens on their cells"
 
 def tokens_match_state(state, pending_ff, pending_tp, scenario):
@@ -364,16 +356,7 @@ def main():
         notice, notice_until = None, 0
         needs_sync = False
 
-        def adjust():
-            nonlocal board, notice, notice_until, needs_sync
-            new_board, notice = try_adjust_board(monitor, board)
-            if new_board is not board:
-                board, needs_sync = new_board, True
-            notice_until = pygame.time.get_ticks() + 3000
-            print(notice)
-
-
-        print("Board locked. SPACE to start, N to commit a step, C to re-adjust the board, R to fully recalibrate, Q to quit.")
+        print("Board locked. SPACE to start, N to commit a step, Q to quit.")
         try:
             running = True
             while running:
@@ -381,19 +364,14 @@ def main():
                 if key == ord("q"):
                     running = False
                     break
-                if key == ord("r"):
-                    new_corners = calibrate(cam)
-                    if new_corners is not None:
-                        board = Board(new_corners)
-                        needs_sync = True
-                    if key == ord("c"):
-                        adjust()
 
                 f = cam.read()
                 if f is not None and f.index != last_index:
                     last_index = f.index
                     frame = f.image.copy()
                     warnings = monitor.update(f.image)
+                    if monitor.corners is not None:
+                        board = Board(monitor.corners)
                     pending_ff, pending_tp = detect_both(frame, board, scenario)
                     if needs_sync and tokens_match_state(state, pending_ff, pending_tp, scenario):
                         needs_sync = False
@@ -410,9 +388,7 @@ def main():
                         running = False
                         break
                     elif event.type == pygame.KEYDOWN:
-                        if event.key == pygame.K_c:
-                            adjust()
-                        elif event.key == pygame.K_SPACE and state.phase == Phase.SETUP:
+                        if event.key == pygame.K_SPACE and state.phase == Phase.SETUP:
                             state.phase = Phase.ACTIVE
                             print("Game started.")
                         elif event.key == pygame.K_n and state.phase == Phase.ACTIVE and needs_sync:
