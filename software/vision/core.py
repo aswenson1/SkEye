@@ -11,7 +11,6 @@ import numpy as np
 import os
 from collections import deque
 from dataclasses import dataclass, field
-from enum import Enum, auto
 from dotenv import load_dotenv
 
 from board import BOARD_SIZE, Board
@@ -20,7 +19,7 @@ from camera_calibration import calibrate, CalibrationMonitor
 from color_detect import PRESETS, make_mask, find_objects, draw
 from L_detection import brick_mask
 
-from fire_scenario import EXAMPLE_SCENARIO, Scenario
+from fire_scenario import EXAMPLE_SCENARIO, Scenario, Phase
 
 # Constants
 COORDS = np.array([[0,0],[BOARD_SIZE,0],[BOARD_SIZE,BOARD_SIZE],[0,BOARD_SIZE]], dtype=np.float32)
@@ -43,12 +42,6 @@ ENV_COLORS = {
     "fire":  (220, 100, 0),
     "smoke": (120, 120, 120),
 }
-
-class Phase(Enum):
-    SETUP = auto()
-    ACTIVE = auto()
-    WIN  = auto()
-    LOSS = auto()
 
 @dataclass
 class TokenState:
@@ -398,8 +391,7 @@ def main():
                         if event.key == pygame.K_SPACE and state.phase == Phase.SETUP:
                             state.phase = Phase.ACTIVE
                             print("Game started.")
-                        elif event.key == pygame.K_n and state.phase == Phase.ACTIVE and needs_sync:
-                            print(SYNC_MSG)
+                        elif event.key == pygame.K_n and state.phase == Phase.ACTIVE and not needs_sync:
                             ff_grid = board_to_grid(pending_ff, scenario) if pending_ff else None
                             tp_grid = board_to_grid(pending_tp, scenario) if pending_tp else None
                             for e in state.commit_step(ff_grid, tp_grid):
