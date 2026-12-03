@@ -9,10 +9,13 @@ import cv2
 import pygame
 import numpy as np
 import os
+import json
+import random
 from collections import deque
 from dataclasses import dataclass, field
-from enum import Enum, auto
 from dotenv import load_dotenv
+from datetime import datetime
+from pathlib import Path
 
 from board import BOARD_SIZE, Board
 from camera import Camera
@@ -20,12 +23,14 @@ from camera_calibration import calibrate, CalibrationMonitor
 from color_detect import PRESETS, make_mask, find_objects, draw
 from L_detection import brick_mask
 
-from fire_scenario import EXAMPLE_SCENARIO, Scenario
+from fire_scenario import EXAMPLE_SCENARIO, Scenario, Phase
 
 # Constants
 COORDS = np.array([[0,0],[BOARD_SIZE,0],[BOARD_SIZE,BOARD_SIZE],[0,BOARD_SIZE]], dtype=np.float32)
 CELL_SIZE = 60
 HUD_HEIGHT = 80
+REPLAY_DIR = Path("replays")
+REPLAY_DELAY_MS = 1500
 # RGBs for colors
 C_BG = (40, 40, 40)
 C_GRID = (80, 80, 80)
@@ -44,11 +49,72 @@ ENV_COLORS = {
     "smoke": (120, 120, 120),
 }
 
-class Phase(Enum):
-    SETUP = auto()
-    ACTIVE = auto()
-    WIN  = auto()
-    LOSS = auto()
+
+def begin_replay_recording(state):
+    REPLAY_DIR.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    path = REPLAY_DIR / f"{timestamp}.jsonl"
+
+    seed = random.SystemRandom().randrange(2**63)
+    random.seed(seed)
+
+    header = {
+        "type": "header",
+        "version": 1,
+        "scenario": state.scenario.name,
+        "seed": seed,
+        "turn": 0,
+        "firefighter": list(state.firefighter.pos),
+        "trapped": list(state.trapped.pos),
+    }
+
+    with path.open("w", encoding="utf-8") as replay:
+        replay.write(json.dumps(header) + "\n")
+
+    return path
+
+
+def record_replay_turn(path, state):
+    step = {
+        "type": "turn",
+        "turn": state.turn,
+        "firefighter": list(state.firefighter.pos),
+        "trapped": list(state.trapped.pos),
+    }
+
+    with path.open("a", encoding="utf-8") as replay:
+        replay.write(json.dumps(step) + "\n")
+
+
+"""Returns (header, turns, path) or None if no replay exists"""
+def load_latest_replay():
+    files = [path for path in REPLAY_DIR.glob("*.jsonl") if path.is_file()]
+    if not files:
+        return None
+
+    path = max(files, key=lambda candidate: candidate.stat().st_mtime)
+
+    try:
+        with path.open("r", encoding="utf-8") as replay:
+            records = [
+                json.loads(line)
+                for line in replay
+                if line.strip()
+            ]
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"Could not load {path}: {error}")
+        return None
+
+    if not records or records[0].get("type") != "header":
+        print(f"{path} is not a supported replay file.")
+        return None
+
+    header = records[0]
+    turns = [record for record in records[1:]
+             if record.get("type") == "turn"]
+    return header, turns, path
+
 
 @dataclass
 class TokenState:
@@ -347,6 +413,13 @@ def main():
     pending_ff = None
     pending_tp = None
 
+    recording_path = None
+    replaying = False
+    replay_turns = []
+    replay_index = 0
+    next_replay_at = 0
+
+
     with Camera(int(os.environ["CAMERA_DEVICE_NO"])) as cam:
         using_wayland = os.environ["XDG_SESSION_TYPE"] == "wayland"
 
@@ -359,7 +432,7 @@ def main():
         notice, notice_until = None, 0
         needs_sync = False
 
-        print("Board locked. SPACE to start, N to commit a step, Q to quit.")
+        print("Board locked. SPACE to start, N to commit a step, S to toggle recording, X to replay the latest recording, R to restart the scenario, and Q to quit.")
         try:
             running = True
             while running:
@@ -398,21 +471,85 @@ def main():
                         if event.key == pygame.K_SPACE and state.phase == Phase.SETUP:
                             state.phase = Phase.ACTIVE
                             print("Game started.")
-                        elif event.key == pygame.K_n and state.phase == Phase.ACTIVE and needs_sync:
-                            print(SYNC_MSG)
+                        elif event.key == pygame.K_s and not replaying:
+                            if recording_path is not None:
+                                print(f"Recording saved to {recording_path}")
+                                recording_path = None
+                            elif state.turn != 0 or state.phase not in (Phase.SETUP, Phase.ACTIVE):
+                                print("Start recording before the first turn.")
+                            else:
+                                recording_path = begin_replay_recording(state)
+                                print(f"Recording to {recording_path}")
+                        elif event.key == pygame.K_x:
+                            loaded = load_latest_replay()
+                            if loaded is None:
+                                print("No valid replay was found.")
+                            else:
+                                header, replay_turns, replay_path = loaded
+
+                                if header.get("scenario") != scenario.name:
+                                    print("Replay scenario does not match: "
+                                          f"{header.get('scenario')!r}")
+                                else:
+                                    state = new_game(scenario)
+                                    state.phase = Phase.ACTIVE
+                                    random.seed(int(header["seed"]))
+
+                                    recording_path = None
+                                    replay_index = 0
+                                    replaying = True
+                                    next_replay_at = pygame.time.get_ticks()
+                                    needs_sync = False
+                                    print(f"Playing {replay_path} ({len(replay_turns)} turns).")
+
+                        elif (event.key == pygame.K_n and state.phase == Phase.ACTIVE and not needs_sync and not replaying):
                             ff_grid = board_to_grid(pending_ff, scenario) if pending_ff else None
                             tp_grid = board_to_grid(pending_tp, scenario) if pending_tp else None
                             for e in state.commit_step(ff_grid, tp_grid):
                                 print(e)
-                        elif event.key == pygame.K_r and state.phase in (Phase.WIN, Phase.LOSS):
+                            if recording_path is not None:
+                                record_replay_turn(recording_path, state)
+                        elif event.key == pygame.K_r:
                             state = new_game(scenario)
+                            recording_path = None
+                            replaying = False
+                            needs_sync = True
+
+                # advance automatic replay
+                now = pygame.time.get_ticks()
+                if replaying and now >= next_replay_at:
+                    if replay_index >= len(replay_turns):
+                        replaying = False
+                        print("Replay finished.")
+                    else:
+                        step = replay_turns[replay_index]
+                        ff_dest = tuple(step["firefighter"])
+                        tp_dest = tuple(step["trapped"])
+
+                        for message in state.commit_step(ff_dest, tp_dest):
+                            print(f"[Replay] {message}")
+
+                        replay_index += 1
+                        next_replay_at = now + REPLAY_DELAY_MS
+
                 live_notice = notice if pygame.time.get_ticks() < notice_until else None
                 shown = ([SYNC_MSG] if needs_sync else []) + warnings
                 if state.phase == Phase.SETUP:
                     render_setup(screen, font, scenario, shown, live_notice)
                 else:
-                    ff_grid_pending = board_to_grid(pending_ff, scenario) if pending_ff else None
-                    tp_grid_pending = board_to_grid(pending_tp, scenario) if pending_tp else None
+                    if replaying:
+                        # Do not draw live camera detections over replay state.
+                        ff_grid_pending = None
+                        tp_grid_pending = None
+                    else:
+                        ff_grid_pending = (
+                            board_to_grid(pending_ff, scenario)
+                            if pending_ff else None
+                        )
+                        tp_grid_pending = (
+                            board_to_grid(pending_tp, scenario)
+                            if pending_tp else None
+                        )
                     render(screen, font, big_font, state, ff_grid_pending, tp_grid_pending, shown, live_notice)
                 clock.tick(30)
         except KeyboardInterrupt:

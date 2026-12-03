@@ -6,12 +6,18 @@ Swap this file out (or add more scenario files) to create new scenarios.
 from __future__ import annotations
 import random
 from dataclasses import dataclass, field
+from enum import Enum, auto
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from core import GameState, Phase
+    from core import GameState
 
+class Phase(Enum):
+    SETUP = auto()
+    ACTIVE = auto()
+    WIN  = auto()
+    LOSS = auto()
 
 
 def on_step_end(state: GameState) -> list[str]:
@@ -51,7 +57,6 @@ def on_step_end(state: GameState) -> list[str]:
 
 def check_win_loss(state: GameState):
     """Returns a Phase if the game has ended, otherwise None."""
-    from core import Phase
     if state.firefighter.hp <= 0 or state.trapped.hp <= 0:
         return Phase.LOSS
     if state.trapped.pos == state.scenario.exit_cell and state.ff_found_patient:
