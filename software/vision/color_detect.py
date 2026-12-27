@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 import os
 
 PRESETS = {
-    "red":    [((0, 120, 70), (10, 255, 255)), ((170, 120, 70), (179, 255, 255))],
+    "red":    [((0, 120, 100), (10, 255, 255)), ((170, 150, 100), (179, 255, 255))],
     "green":  [((40, 70, 70), (80, 255, 255))],
     "blue":   [((95, 120, 70), (130, 255, 255))],
     "yellow": [((20, 100, 100), (35, 255, 255))],
@@ -31,8 +31,16 @@ def make_mask(hsv, ranges):
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, KERNEL)
     return mask
 
+_ignore_mask = None
+
+def set_ignore_mask(mask):
+    global _ignore_mask
+    _ignore_mask = mask
+
 
 def find_objects(mask, min_area=MIN_AREA):
+    if _ignore_mask is not None and _ignore_mask.shape == mask.shape:
+        mask = cv2.bitwise_and(mask, cv2.bitwise_not(_ignore_mask))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     objects = []
     for c in contours:

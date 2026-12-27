@@ -17,7 +17,8 @@ import os
 import time
 import sys
 import numpy as np
-from corner_detection import detect_markers, detect_corners_from_markers
+from L_detection import detect_shapes, detect_corners_from_shapes, brick_mask
+from color_detect import set_ignore_mask
 
 
 # Config Variables!
@@ -29,20 +30,19 @@ MIN_BOARD_AREA_FRAC = 0.15
 MAX_ASPECT_SKEW = 0.35
 MIN_BRIGHTNESS = 60
 MAX_BRIGHTNESS = 200
-MIN_SHARPNESS = 50.0
+MIN_SHARPNESS = 10.0
 MAX_JITTER_PX = 10.0
  
 GREEN, RED = (0, 200, 0), (0, 0, 255)
 
 # Tests return a status boolean and a message
-# Checks if all four corner markers were found
-def check_markers(ids):
-    found = set() if ids is None else set(int(i) for i in ids.flatten())
-    missing = {0, 1, 2, 3} - found
-    if missing:
-        return False, f"Markers missing: {sorted(missing)}"
-    if found != {0, 1, 2, 3}:
-        return False, f"Unexpected markers visible: {sorted(found - {0, 1, 2, 3})}"
+# Checks if all four corner L pieces were found
+def check_markers(shapes):
+    n = len(shapes)
+    if n < 4:
+        return False, f"Markers missing: {n}/4 detected"
+    if n > 4:
+        return False, f"Unexpected markers visible: {n}/4 detected"
     return True, "All 4 markers detected"
 
 # Checks if the board is in frame correctly or not
@@ -96,15 +96,16 @@ def check_shape(board):
 
 def evaluate_frame(img, history):
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    corners, ids = detect_markers(img)
-    results = [check_markers(ids), check_brightness(gray), check_sharpness(gray)]
-
-    board = detect_corners_from_markers(corners, ids) if results[0][0] else None
+    shapes = detect_shapes(img)
+    results = [check_markers(shapes), check_brightness(gray), check_sharpness(gray)]
+    board = detect_corners_from_shapes(shapes) if results[0][0] else None
+    if results[0][0] and board is None:
+        results[0] = (False, "Markers detected but corners are unclear")
     if board is None:
-        history.clear()  # lost the board, restart the stability count
+        history.clear()
         return results, None
 
-    board = np.asarray(board, dtype=np.float32)
+    board = np.array(board, dtype=np.float32)
     history.append(board)
     results += [check_in_frame(board, img.shape),
                 check_size(board, img.shape),
@@ -112,6 +113,25 @@ def evaluate_frame(img, history):
                 check_stability(history)]
     return results, board
 
+# Continuous check: call update() on every new frame while the program runs.
+# It never changes the board or exits, it only reports which requirements are failing.
+class CalibrationMonitor:
+    def __init__(self):
+        self.history = deque(maxlen=STABLE_FRAMES)
+        self.failures = []
+        self.corners = None
+
+    def update(self, img):
+        """Returns a list of messages, one for each calibration requirement that is not met."""
+        results, _ = evaluate_frame(img, self.history)
+        self.failures = [msg for ok, msg in results if not ok]
+        if len(results) == 7 and not self.failures:
+            self.corners = np.mean(np.stack(self.history), axis=0)
+        else:
+            self.corners = None
+        return self.failures
+
+    
 # Script to check if camera is calibrated correctly
 # Corner markers are meant to be aligned with the corners of the projection
 # (19) Updated so that calibration can be called easily elsewhere
@@ -123,6 +143,7 @@ def calibrate(cam):
     last_new_frame = time.time()
     window_name = "SkEye Calibration View"
     start_time = time.time()
+    using_wayland = os.environ["XDG_SESSION_TYPE"] == "wayland"
 
     # Calibration should only run for a minute
     while time.time() - start_time < 60:
@@ -143,6 +164,7 @@ def calibrate(cam):
 
         if len(results) == 7 and all(ok for ok, _ in results):
             corners = np.mean(np.stack(history), axis=0)
+            set_ignore_mask(brick_mask(f.image))
             break
 
         # Live feedback overlay
@@ -162,10 +184,10 @@ def calibrate(cam):
         if cv2.waitKey(1) & 0xFF == ord("q"):
             break
         # Closing the window with the X also exits
-        if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
+        if not using_wayland and cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
             break
 
-    cv2.destroyAllWindows()
+    cv2.destroyWindow(window_name)
 
     print("Calibration report:")
     for ok, msg in results:
