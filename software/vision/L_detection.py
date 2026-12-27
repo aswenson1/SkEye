@@ -28,31 +28,56 @@ USE_INNER_CORNER = True
 
 
 def detect_shapes(image, color=CORNER_COLOR, min_area_frac=MIN_AREA_FRAC):
-    blurred = cv2.GaussianBlur(image, (11, 11), 0)
+    # Smaller blur preserves thin marker edges.
+    blurred = cv2.GaussianBlur(image, (5, 5), 0)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
-    mask = make_mask(hsv, CORNER_PRESETS.get(color) or PRESETS[color])
+
+    ranges = CORNER_PRESETS.get(color) or PRESETS[color]
+    mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
+    for lo, hi in ranges:
+        mask |= cv2.inRange(
+            hsv,
+            np.array(lo, dtype=np.uint8),
+            np.array(hi, dtype=np.uint8),
+        )
+
+    # Close small gaps without eroding thin L arms.
+    kernel = np.ones((3, 3), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
     min_area = min_area_frac * mask.shape[0] * mask.shape[1]
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours, _ = cv2.findContours(
+        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
 
     shapes = []
-    for c in contours:
-        area = cv2.contourArea(c)
+    for contour in contours:
+        area = cv2.contourArea(contour)
         if area < min_area:
             continue
-        hull_area = cv2.contourArea(cv2.convexHull(c))
+
+        hull_area = cv2.contourArea(cv2.convexHull(contour))
         if hull_area <= 0:
             continue
+
         solidity = area / hull_area
-        if not (MIN_SOLIDITY <= solidity <= MAX_SOLIDITY):
+        if not (0.18 <= solidity <= 0.88):
             continue
-        m = cv2.moments(c)
+
+        moments = cv2.moments(contour)
+        if moments["m00"] == 0:
+            continue
+
         shapes.append({
-            "contour": c,
-            "center": (m["m10"] / m["m00"], m["m01"] / m["m00"]),
+            "contour": contour,
+            "center": (
+                moments["m10"] / moments["m00"],
+                moments["m01"] / moments["m00"],
+            ),
             "area": area,
             "solidity": solidity,
         })
+
     return shapes
 
 
