@@ -26,3 +26,6 @@ __pycache__/
 # Development tools
 **/shell.nix
 .env
+
+# Web
+software/builder/node_modules/*
